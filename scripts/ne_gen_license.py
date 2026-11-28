@@ -2,6 +2,9 @@
 """Network Engineering PDU licence generator.
 
     python3 ne_gen_license.py --date 13/05/2030 --type B1 --sn F8DC7A9A930C -o ~/ne_licenses/ttfile.bin
+    python3 ne_gen_license.py --never-expires --type B2 --sn F8DC7A9A930C
+
+(ne_license_gui.py does the same in a window.)
 
 makes two files that install the same licence:
 
@@ -17,7 +20,9 @@ An output name ending in .lic makes the licence file only.
 
 Licence types: A1 input readings and Bluetooth sensors (default), A2 adds
 outlet current readings, B1 adds outlet on/off control, B2 adds both.
-The licence is valid until the start (00:00 UTC) of the expiry date.
+The licence is valid until the start (00:00 UTC) of the expiry date, or
+forever with --never-expires (needs PDU software that knows such licences:
+older PDUs refuse them as expired).
 """
 
 import argparse
@@ -40,6 +45,8 @@ from cryptography.hazmat.primitives.asymmetric import padding
 LICENSE_TYPES = ("A1", "A2", "B1", "B2")
 API_URL = "http://127.0.0.1:8001/settings/license"
 LICENSE_FILE = "/home/root/.ne/license"
+# The expiry of a licence that never expires (ttne/license.py NEVER_EXPIRES)
+NEVER_EXPIRES = 0
 
 PRIVATE_KEY="""
 -----BEGIN PRIVATE KEY-----
@@ -73,11 +80,38 @@ OS7QUiPai5XzRg6SeWy+kwSdJM5/B5WRBA1e8xBwXId5Q6IrEfNoNqV98dW/JHva
 """
 
 
+class LicenseInputError(ValueError):
+    """A serial number or date the generator can not make a licence for."""
+
+
+def normalize_sn(sn):
+    """The PDU's serial number is its MAC address in capitals: accept it
+    written as a MAC too."""
+    sn = re.sub(r"[:\-\s]", "", sn or "").upper()
+    if not re.fullmatch(r"[A-Z0-9]{1,32}", sn):
+        raise LicenseInputError("The serial number must be letters and digits, "
+                                "for example F8DC7A9A930C")
+    return sn
+
+
+def parse_date(text):
+    """A DD/MM/YYYY expiry date in the future, as a UTC datetime."""
+    try:
+        date = datetime.strptime(text.strip(), "%d/%m/%Y").replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise LicenseInputError("The date must be written DD/MM/YYYY, for example 13/05/2030")
+    if date.timestamp() <= time.time():
+        raise LicenseInputError("The expiry date must be in the future")
+    return date
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Network Engineering licenses generator.")
-    parser.add_argument("--date", "-d", required=True,
-                        type=lambda d: datetime.strptime(d, "%d/%m/%Y"),
-                        help="License expiration date DD/MM/YYYY")
+    validity = parser.add_mutually_exclusive_group(required=True)
+    validity.add_argument("--date", "-d",
+                          help="License expiration date DD/MM/YYYY")
+    validity.add_argument("--never-expires", action="store_true",
+                          help="Make a license that never expires")
     parser.add_argument("--type", "-t", default="A1", type=str.upper,
                         choices=LICENSE_TYPES, help="License type [A1, A2, B1, B2]")
     parser.add_argument("--sn", "-s", required=True,
@@ -90,13 +124,11 @@ def parse_args(argv=None):
     parser.add_argument("--key", "-k",
                         help="Private key PEM file (default: the built-in update key)")
     args = parser.parse_args(argv)
-    # The PDU's serial number is its MAC address in capitals: accept it
-    # written as a MAC too.
-    args.sn = re.sub(r"[:\-\s]", "", args.sn).upper()
-    if not re.fullmatch(r"[A-Z0-9]{1,32}", args.sn):
-        parser.error("--sn must be letters and digits, for example F8DC7A9A930C")
-    if args.date.replace(tzinfo=timezone.utc).timestamp() <= time.time():
-        parser.error("--date must be in the future")
+    try:
+        args.sn = normalize_sn(args.sn)
+        args.date = None if args.never_expires else parse_date(args.date)
+    except LicenseInputError as exc:
+        parser.error(str(exc))
     return args
 
 
@@ -174,29 +206,45 @@ def make_usb_package(key, script):
             + _cpio_entry("TRAILER!!!", None, 0))
 
 
-def main(argv=None):
-    args = parse_args(argv)
-    key = load_key(args.key)
-    expires = int(args.date.replace(tzinfo=timezone.utc).timestamp())
-    license_line = make_license(key, args.sn, expires, args.type, args.wifi)
+def describe(sn, license_type, wifi, date):
+    validity = ("never expires" if date is None
+                else f"valid until {date.strftime('%d/%m/%Y')}")
+    return (f"License {license_type} for SN {sn}, Wi-Fi "
+            f"{'enabled' if wifi else 'disabled'}, {validity}")
 
-    output = os.path.expanduser(args.output)
+
+def generate(sn, license_type, wifi, date, output, key_path=None):
+    """Write the licence for one PDU. date is a UTC datetime, or None for a
+    licence that never expires. output is the USB package path, or a .lic
+    path for the licence file only. Returns (licence file, USB package or
+    None)."""
+    key = load_key(key_path)
+    expires = NEVER_EXPIRES if date is None else int(date.timestamp())
+    license_line = make_license(key, sn, expires, license_type, wifi)
+
+    output = os.path.expanduser(output)
     directory = os.path.dirname(output) or "."
     os.makedirs(directory, exist_ok=True)
+    package_path = None
     if output.lower().endswith(".lic"):
         license_path = output
     else:
-        license_path = os.path.join(directory, f"license_{args.sn}_{args.type}.lic")
-        with open(output, "wb") as f:
+        license_path = os.path.join(directory, f"license_{sn}_{license_type}.lic")
+        package_path = output
+        with open(package_path, "wb") as f:
             f.write(make_usb_package(key, install_script(license_line).encode()))
     with open(license_path, "w") as f:
         f.write(license_line + "\n")
+    return license_path, package_path
 
-    print(f"License {args.type} for SN {args.sn}, Wi-Fi "
-          f"{'enabled' if args.wifi else 'disabled'}, valid until "
-          f"{args.date.strftime('%d/%m/%Y')}")
-    if license_path != output:
-        print(f"  USB package:  {output}")
+
+def main(argv=None):
+    args = parse_args(argv)
+    license_path, package_path = generate(args.sn, args.type, args.wifi, args.date,
+                                          args.output, args.key)
+    print(describe(args.sn, args.type, args.wifi, args.date))
+    if package_path:
+        print(f"  USB package:  {package_path}")
     print(f"  License file: {license_path}")
     return 0
 

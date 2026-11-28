@@ -42,6 +42,7 @@ class LicensePayloadTest(unittest.TestCase):
             "ABC123,2000000000,B2,yes",
             "ABC123,not-an-epoch,B2,1",
             "ABC123,2000000000,B2,1,extra",
+            "ABC123,-1,B2,1",
         )
         for payload in invalid_payloads:
             with self.subTest(payload=payload), self.assertRaises(ValueError):
@@ -52,6 +53,7 @@ class LicensePayloadTest(unittest.TestCase):
             "type_id": "A2",
             "license_id": 2,
             "expires": 0,
+            "never_expires": False,
             "wifi_licensed": True,
             "outlet_switch_licensed": False,
             "outlet_metering_licensed": True,
@@ -101,6 +103,21 @@ class VerifyLicenseTest(unittest.TestCase):
                 self.verify(line)
             self.assertEqual(reason, ctx.exception.reason)
 
+    def test_dated_licence_is_not_never_expiring(self):
+        self.assertFalse(self.verify(self.make("B2"))["never_expires"])
+
+    def test_never_expiring_licence_is_accepted_at_any_time(self):
+        line = self.make("B2", expires=gen.NEVER_EXPIRES)
+        for now in (NOW, 4_000_000_000):
+            with self.subTest(now=now):
+                info = pdu_license.verify_license(line, self.public_key,
+                                                  "F8DC7A9A930C", now)
+                self.assertEqual(("B2", 0, True),
+                                 (info["type_id"], info["expires"], info["never_expires"]))
+
+    def test_no_licence_is_not_never_expiring(self):
+        self.assertFalse(pdu_license.default_license_info()["never_expires"])
+
     def test_serial_number_case_does_not_matter(self):
         self.assertEqual("B1", self.verify(self.make("B1", sn="f8dc7a9a930c"))["type_id"])
 
@@ -143,3 +160,44 @@ class GeneratorTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GeneratorValidityTest(unittest.TestCase):
+    def test_never_expires_and_date_are_exclusive_and_one_is_needed(self):
+        args = gen.parse_args(["--never-expires", "--sn", "F8DC7A9A930C"])
+        self.assertIsNone(args.date)
+        for bad in (["--sn", "F8DC7A9A930C"],
+                    ["--never-expires", "--date", "13/05/2030", "--sn", "F8DC7A9A930C"]):
+            with self.subTest(args=bad), self.assertRaises(SystemExit):
+                gen.parse_args(bad)
+
+    def test_input_checks_explain_the_problem(self):
+        self.assertEqual("F8DC7A9A930C", gen.normalize_sn(" f8-dc:7a 9a:93:0c "))
+        for bad in ("", "F8DC,7A", "F8DC_7A"):
+            with self.subTest(sn=bad), self.assertRaises(gen.LicenseInputError):
+                gen.normalize_sn(bad)
+        for bad in ("2030-05-13", "31/02/2030", "13/05/2020"):
+            with self.subTest(date=bad), self.assertRaises(gen.LicenseInputError):
+                gen.parse_date(bad)
+
+    def test_generate_writes_both_files_or_only_the_lic(self):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        pem = key.private_bytes(gen.serialization.Encoding.PEM,
+                                gen.serialization.PrivateFormat.PKCS8,
+                                gen.serialization.NoEncryption())
+        with tempfile.TemporaryDirectory() as directory:
+            key_path = os.path.join(directory, "key.pem")
+            with open(key_path, "wb") as f:
+                f.write(pem)
+            lic, package = gen.generate("F8DC7A9A930C", "B1", True, None,
+                                        os.path.join(directory, "out", "ttfile.bin"), key_path)
+            self.assertEqual(os.path.join(directory, "out", "license_F8DC7A9A930C_B1.lic"), lic)
+            self.assertTrue(os.path.isfile(package))
+            info = pdu_license.verify_license(open(lic).read(), key.public_key(),
+                                              "F8DC7A9A930C", NOW)
+            self.assertEqual(("B1", True, True),
+                             (info["type_id"], info["never_expires"], info["wifi_licensed"]))
+            only = os.path.join(directory, "only.lic")
+            self.assertEqual((only, None),
+                             gen.generate("F8DC7A9A930C", "A2", False,
+                                          gen.parse_date("13/05/2030"), only, key_path))

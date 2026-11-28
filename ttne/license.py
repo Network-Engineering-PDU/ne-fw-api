@@ -2,7 +2,8 @@
 
 A licence file holds one line: a base64 pickle of {"license": text,
 "signature": bytes}, the text being "SN,expiry epoch,type[,wifi]" signed
-with the update key (PKCS#1 v1.5, SHA-256). scripts/ne_gen_license.py makes it.
+with the update key (PKCS#1 v1.5, SHA-256). An expiry of 0 (NEVER_EXPIRES)
+makes a licence that never expires. scripts/ne_gen_license.py makes it.
 """
 
 import base64
@@ -19,6 +20,8 @@ VALID_LICENSE_TYPES = frozenset(("A1", "A2", "B1", "B2"))
 # The number GET /settings/license returns for each type
 LICENSE_IDS = {"A1": 1, "A2": 2, "B1": 3, "B2": 4}
 MAX_LICENSE_BYTES = 4096
+# The expiry epoch of a licence that never expires
+NEVER_EXPIRES = 0
 
 
 class LicenseError(ValueError):
@@ -35,6 +38,7 @@ def default_license_info():
         "type_id": "A1",
         "license_id": LICENSE_IDS["A1"],
         "expires": 0,
+        "never_expires": False,
         "wifi_licensed": False,
         "outlet_switch_licensed": False,
         "outlet_metering_licensed": False,
@@ -54,6 +58,8 @@ def parse_license_text(license_text):
         raise ValueError("License payload contains invalid identity data")
 
     expiration = int(expiration_text)
+    if expiration < 0:
+        raise ValueError("License expiry can not be negative")
     wifi_licensed = False
     if len(fields) == 4:
         if fields[3] not in ("0", "1"):
@@ -63,13 +69,14 @@ def parse_license_text(license_text):
     return serial_number, expiration, license_type, wifi_licensed
 
 
-def license_info(license_type, wifi_licensed, expires=0):
+def license_info(license_type, wifi_licensed, expires=0, never_expires=False):
     if license_type not in VALID_LICENSE_TYPES:
         raise ValueError("Unknown outlet license type")
     return {
         "type_id": license_type,
         "license_id": LICENSE_IDS[license_type],
         "expires": int(expires),
+        "never_expires": bool(never_expires),
         "wifi_licensed": bool(wifi_licensed),
         "outlet_switch_licensed": license_type in ("B1", "B2"),
         "outlet_metering_licensed": license_type in ("A2", "B2"),
@@ -123,6 +130,7 @@ def verify_license(license_line, public_key, serial_number, now):
     if sn.upper() != (serial_number or "").upper():
         raise LicenseError("serial",
                            f"License is for serial number {sn}, not {serial_number}")
-    if epoch_exp < now:
+    never_expires = epoch_exp == NEVER_EXPIRES
+    if not never_expires and epoch_exp < now:
         raise LicenseError("expired", "License has expired")
-    return license_info(license_type, wifi_licensed, epoch_exp)
+    return license_info(license_type, wifi_licensed, epoch_exp, never_expires)

@@ -51,8 +51,9 @@ class License(BaseModel):
     type_id: str = "A1"
     # 1: A1, 2: A2, 3: B1, 4: B2 (A1 without a valid licence)
     license_id: int = 1
-    # Expiry date (epoch), 0 without a valid licence
+    # Expiry date (epoch), 0 without a valid licence or when it never expires
     expires: int = 0
+    never_expires: bool = False
     wifi_licensed: bool = False
     outlet_switch_licensed: bool = False
     outlet_metering_licensed: bool = False

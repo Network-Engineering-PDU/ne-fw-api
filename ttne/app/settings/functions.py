@@ -488,7 +488,8 @@ async def write_license(license_line):
     a minute)."""
     info = _verify_license(license_line)
     logger.info("Installing license %s, expires %s", info["type_id"],
-                time.strftime("%Y-%m-%d", time.gmtime(info["expires"])))
+                "never" if info["never_expires"]
+                else time.strftime("%Y-%m-%d", time.gmtime(info["expires"])))
     os.makedirs(os.path.dirname(LICENSE_FILE), exist_ok=True)
     tmp_path = LICENSE_FILE + ".tmp"
     with open(tmp_path, "w") as f:
