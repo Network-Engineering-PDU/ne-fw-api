@@ -13,6 +13,8 @@ on:
 jobs:
   build:
     strategy:
+      # One system failing does not stop the other's build
+      fail-fast: false
       matrix:
         include:
           - os: windows-latest
@@ -22,20 +24,20 @@ jobs:
             program: PowerIT-License-Generator
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Test the licence code
         run: |
-          pip install "cryptography>=3.4"
+          pip install "cryptography>=3.4" requests
           python -m unittest tests.test_license
         if: runner.os == 'Linux'
       - name: Build
         run: |
           pip install "cryptography>=3.4" "pyinstaller>=6.10"
           pyinstaller --noconfirm --clean --onefile --windowed --name PowerIT-License-Generator --distpath dist --workpath build/pyinstaller --specpath build scripts/ne_license_gui.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: PowerIT-License-Generator-${{ runner.os }}
           path: dist/${{ matrix.program }}
