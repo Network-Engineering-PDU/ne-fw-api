@@ -1,0 +1,41 @@
+# Builds the PowerIT Easy License Generator for Windows and Linux.
+# Download the programs from the run's "Artifacts" (Actions tab).
+name: License generator
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - scripts/ne_gen_license.py
+      - scripts/ne_license_gui.py
+      - .github/workflows/license-gui.yml
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            program: PowerIT-License-Generator.exe
+          # The oldest supported Ubuntu, so the program runs on newer Linux too
+          - os: ubuntu-22.04
+            program: PowerIT-License-Generator
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test the licence code
+        run: |
+          pip install "cryptography>=3.4"
+          python -m unittest tests.test_license
+        if: runner.os == 'Linux'
+      - name: Build
+        run: |
+          pip install "cryptography>=3.4" "pyinstaller>=6.10"
+          pyinstaller --noconfirm --clean --onefile --windowed --name PowerIT-License-Generator --distpath dist --workpath build/pyinstaller --specpath build scripts/ne_license_gui.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PowerIT-License-Generator-${{ runner.os }}
+          path: dist/${{ matrix.program }}

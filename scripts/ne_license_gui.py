@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""PowerIT Easy License Generator: ne_gen_license.py in a window.
+
+Runs on Windows and Linux with Python 3.8+ and the cryptography package,
+or as the single-file program build_license_gui.py makes.
+"""
+
+import os
+import subprocess
+import sys
+import tkinter as tk
+from datetime import datetime, timedelta, timezone
+from tkinter import filedialog, font, ttk
+
+import ne_gen_license as gen
+
+APP_TITLE = "PowerIT Easy License Generator"
+# Text and controls this much larger than the system's default
+SCALE = 1.35
+
+TYPE_DESCRIPTIONS = (
+    ("A1", "Input readings and Bluetooth sensors"),
+    ("A2", "A1 + outlet current readings"),
+    ("B1", "A1 + outlet ON/OFF control"),
+    ("B2", "A1 + outlet current readings and ON/OFF control"),
+)
+MONTHS = ("01 Jan", "02 Feb", "03 Mar", "04 Apr", "05 May", "06 Jun",
+          "07 Jul", "08 Aug", "09 Sep", "10 Oct", "11 Nov", "12 Dec")
+
+
+def default_output_folder():
+    documents = os.path.join(os.path.expanduser("~"), "Documents")
+    base = documents if os.path.isdir(documents) else os.path.expanduser("~")
+    return os.path.join(base, "PDU licenses")
+
+
+def open_folder(path):
+    if sys.platform.startswith("win"):
+        os.startfile(path)  # noqa: only on Windows
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+
+
+class LicenseApp(ttk.Frame):
+    def __init__(self, root):
+        super().__init__(root, padding=22)
+        self.root = root
+        self.last_folder = None
+        in_a_year = datetime.now(timezone.utc) + timedelta(days=365)
+
+        self.sn = tk.StringVar()
+        self.license_type = tk.StringVar(value="B2")
+        self.wifi = tk.BooleanVar(value=False)
+        self.never = tk.BooleanVar(value=False)
+        self.day = tk.StringVar(value=str(in_a_year.day))
+        self.month = tk.StringVar(value=MONTHS[in_a_year.month - 1])
+        self.year = tk.StringVar(value=str(in_a_year.year))
+        self.folder = tk.StringVar(value=default_output_folder())
+        self.status = tk.StringVar()
+
+        self.grid(sticky="nsew")
+        self.columnconfigure(0, weight=1)
+        self._build()
+
+    def _section(self, row, text):
+        frame = ttk.LabelFrame(self, text=text, padding=14)
+        frame.grid(row=row, column=0, sticky="ew", pady=(0, 14))
+        frame.columnconfigure(1, weight=1)
+        return frame
+
+    def _build(self):
+        pdu = self._section(0, "1. PDU")
+        ttk.Label(pdu, text="Serial number").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        sn_entry = ttk.Entry(pdu, textvariable=self.sn, width=30)
+        sn_entry.grid(row=0, column=1, sticky="ew")
+        sn_entry.focus_set()
+        ttk.Label(pdu, foreground="gray",
+                  text="Touchscreen: Info screen, SN line.  "
+                       "Web: Settings > PDU information.").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+        lic = self._section(1, "2. License")
+        for row, (code, text) in enumerate(TYPE_DESCRIPTIONS):
+            ttk.Radiobutton(lic, text=f"{code}   {text}", value=code,
+                            variable=self.license_type).grid(row=row, column=0,
+                                                             columnspan=2, sticky="w",
+                                                             pady=2)
+        ttk.Checkbutton(lic, text="Also license Wi-Fi for the whole PDU",
+                        variable=self.wifi).grid(row=len(TYPE_DESCRIPTIONS), column=0,
+                                                 columnspan=2, sticky="w", pady=(6, 0))
+
+        validity = self._section(2, "3. Validity")
+        ttk.Radiobutton(validity, text="Expires on", value=False, variable=self.never,
+                        command=self._update_date_state).grid(row=0, column=0, sticky="w")
+        date_row = ttk.Frame(validity)
+        date_row.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        this_year = datetime.now().year
+        self.date_widgets = (
+            ttk.Spinbox(date_row, from_=1, to=31, width=4, textvariable=self.day, wrap=True),
+            ttk.Combobox(date_row, values=MONTHS, width=7, textvariable=self.month,
+                         state="readonly"),
+            ttk.Spinbox(date_row, from_=this_year, to=this_year + 99, width=6,
+                        textvariable=self.year),
+        )
+        for column, widget in enumerate(self.date_widgets):
+            widget.grid(row=0, column=column, padx=(0, 4))
+        ttk.Label(date_row, text="(valid until 00:00 UTC that day)",
+                  foreground="gray").grid(row=0, column=3, padx=(4, 0))
+        ttk.Radiobutton(validity, text="Never expires", value=True, variable=self.never,
+                        command=self._update_date_state).grid(row=1, column=0,
+                                                              columnspan=2, sticky="w",
+                                                              pady=(4, 0))
+
+        output = self._section(3, "4. Save to folder")
+        ttk.Entry(output, textvariable=self.folder).grid(row=0, column=0, columnspan=2,
+                                                         sticky="ew")
+        ttk.Button(output, text="Browse...", command=self._browse).grid(row=0, column=2,
+                                                                        padx=(6, 0))
+
+        buttons = ttk.Frame(self)
+        buttons.grid(row=4, column=0, sticky="ew", pady=(4, 8))
+        ttk.Button(buttons, text="Generate license", style="Accent.TButton",
+                   command=self._generate).pack(side="left")
+        self.open_button = ttk.Button(buttons, text="Open folder", state="disabled",
+                                      command=lambda: open_folder(self.last_folder))
+        self.open_button.pack(side="left", padx=(8, 0))
+
+        # Results and mistakes show here: Tk's message boxes squeeze long
+        # text into a narrow column on Linux
+        self.status_label = ttk.Label(self, textvariable=self.status, justify="left",
+                                      wraplength=720)
+        self.status_label.grid(row=5, column=0, sticky="w")
+        self.root.bind("<Return>", lambda _event: self._generate())
+
+    def _show(self, text, error=False, success=False):
+        self.status_label.configure(style="Error.TLabel" if error
+                                    else "Success.TLabel" if success else "TLabel")
+        self.status.set(text)
+        if error:
+            self.root.bell()
+
+    def _update_date_state(self):
+        for widget in self.date_widgets:
+            if self.never.get():
+                widget.state(["disabled"])
+            else:
+                widget.state(["!disabled"])
+                if isinstance(widget, ttk.Combobox):
+                    widget.state(["readonly"])
+
+    def _browse(self):
+        folder = filedialog.askdirectory(initialdir=self.folder.get() or os.path.expanduser("~"))
+        if folder:
+            self.folder.set(folder)
+
+    def _read_date(self):
+        if self.never.get():
+            return None
+        month = self.month.get().split(" ")[0]
+        return gen.parse_date(f"{self.day.get().strip()}/{month}/{self.year.get().strip()}")
+
+    def _generate(self):
+        try:
+            sn = gen.normalize_sn(self.sn.get())
+            date = self._read_date()
+        except gen.LicenseInputError as exc:
+            self._show(f"Not generated: {exc}.", error=True)
+            return
+        license_type = self.license_type.get()
+        wifi = self.wifi.get()
+        base = self.folder.get().strip() or default_output_folder()
+        # One folder per licence: a pendrive holds only one ttfile.bin
+        folder = os.path.join(os.path.expanduser(base), f"{sn}_{license_type}")
+        try:
+            license_path, package_path = gen.generate(
+                sn, license_type, wifi, date, os.path.join(folder, "ttfile.bin"))
+        except Exception as exc:  # shown to the user, nothing else to do
+            self._show(f"Could not write the license: {exc}", error=True)
+            return
+        self.last_folder = folder
+        self.open_button.state(["!disabled"])
+        self._show("License generated successfully", success=True)
+
+
+def apply_scale(root):
+    """Make the text, and the controls sized by it, SCALE times larger."""
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
+                 "TkCaptionFont", "TkSmallCaptionFont", "TkIconFont", "TkTooltipFont",
+                 "TkFixedFont"):
+        try:
+            named = font.nametofont(name, root)
+        except tk.TclError:
+            continue
+        size = named.cget("size")
+        named.configure(size=round(size * SCALE) if size > 0 else round(size * SCALE))
+    root.option_add("*TCombobox*Listbox.font", "TkTextFont")
+    style = ttk.Style(root)
+    if not sys.platform.startswith("win"):
+        # Tk's default Linux theme draws tiny radio buttons and check boxes
+        style.theme_use("clam")
+    indicator = round(13 * SCALE)
+    for widget in ("TRadiobutton", "TCheckbutton"):
+        style.configure(widget, indicatorsize=indicator, indicatordiameter=indicator,
+                        padding=(2, 3))
+    style.configure("TButton", padding=(14, 7))
+    # Kept on root: Tk deletes a font when its Python object is collected
+    root.bold_font = font.Font(root, font="TkDefaultFont")
+    root.bold_font.configure(weight="bold")
+    style.configure("Accent.TButton", padding=(18, 8), font=root.bold_font)
+    style.configure("TLabelframe.Label", font=root.bold_font)
+    style.configure("Error.TLabel", foreground="#b00020", font=root.bold_font)
+    style.configure("Success.TLabel", foreground="#1b7f3b", font=root.bold_font)
+    style.configure("TEntry", padding=5)
+    style.configure("TSpinbox", padding=4)
+    style.configure("TCombobox", padding=4)
+
+
+def main():
+    if sys.platform.startswith("win"):
+        try:  # sharp text on high-DPI Windows screens
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            pass
+    root = tk.Tk()
+    apply_scale(root)
+    root.title(APP_TITLE)
+    root.resizable(False, False)
+    root.columnconfigure(0, weight=1)
+    LicenseApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
