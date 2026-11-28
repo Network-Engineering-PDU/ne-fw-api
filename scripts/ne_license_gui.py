@@ -53,7 +53,7 @@ class LicenseApp(ttk.Frame):
         self.sn = tk.StringVar()
         self.license_type = tk.StringVar(value="B2")
         self.wifi = tk.BooleanVar(value=False)
-        self.never = tk.BooleanVar(value=False)
+        self.never = tk.BooleanVar(value=True)
         self.day = tk.StringVar(value=str(in_a_year.day))
         self.month = tk.StringVar(value=MONTHS[in_a_year.month - 1])
         self.year = tk.StringVar(value=str(in_a_year.year))
@@ -88,14 +88,18 @@ class LicenseApp(ttk.Frame):
                                                              columnspan=2, sticky="w",
                                                              pady=2)
         ttk.Checkbutton(lic, text="Also license Wi-Fi for the whole PDU",
-                        variable=self.wifi).grid(row=len(TYPE_DESCRIPTIONS), column=0,
+                        style="Square.TCheckbutton", variable=self.wifi).grid(row=len(TYPE_DESCRIPTIONS), column=0,
                                                  columnspan=2, sticky="w", pady=(6, 0))
 
         validity = self._section(2, "3. Validity")
+        ttk.Radiobutton(validity, text="Never expires", value=True, variable=self.never,
+                        command=self._update_date_state).grid(row=0, column=0,
+                                                              columnspan=2, sticky="w",
+                                                              pady=(0, 4))
         ttk.Radiobutton(validity, text="Expires on", value=False, variable=self.never,
-                        command=self._update_date_state).grid(row=0, column=0, sticky="w")
+                        command=self._update_date_state).grid(row=1, column=0, sticky="w")
         date_row = ttk.Frame(validity)
-        date_row.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        date_row.grid(row=1, column=1, sticky="w", padx=(8, 0))
         this_year = datetime.now().year
         self.date_widgets = (
             ttk.Spinbox(date_row, from_=1, to=31, width=4, textvariable=self.day, wrap=True),
@@ -108,10 +112,7 @@ class LicenseApp(ttk.Frame):
             widget.grid(row=0, column=column, padx=(0, 4))
         ttk.Label(date_row, text="(valid until 00:00 UTC that day)",
                   foreground="gray").grid(row=0, column=3, padx=(4, 0))
-        ttk.Radiobutton(validity, text="Never expires", value=True, variable=self.never,
-                        command=self._update_date_state).grid(row=1, column=0,
-                                                              columnspan=2, sticky="w",
-                                                              pady=(4, 0))
+        self._update_date_state()
 
         output = self._section(3, "4. Save to folder")
         ttk.Entry(output, textvariable=self.folder).grid(row=0, column=0, columnspan=2,
@@ -184,6 +185,42 @@ class LicenseApp(ttk.Frame):
         self._show("License generated successfully", success=True)
 
 
+def _box_image(root, size, filled):
+    """A check box: a dark frame on white, with a black square inside when
+    filled, and a transparent strip on the right between it and the text."""
+    image = tk.PhotoImage(master=root, width=size + max(6, size // 2), height=size)
+    image.put("#ffffff", to=(0, 0, size, size))
+    border = max(1, size // 12)
+    for i in range(border):
+        image.put("#444444", to=(i, i, size - i, i + 1))
+        image.put("#444444", to=(i, size - i - 1, size - i, size - i))
+        image.put("#444444", to=(i, i, i + 1, size - i))
+        image.put("#444444", to=(size - i - 1, i, size - i, size - i))
+    if filled:
+        gap = max(3, size // 4)
+        image.put("#000000", to=(gap, gap, size - gap, size - gap))
+    return image
+
+
+def _add_square_checkbox(root, style, size):
+    """Square.TCheckbutton: ticked shows a filled black square, not the
+    theme's cross or tick."""
+    # Kept on root: Tk forgets an image when its Python object is collected
+    root.box_images = (_box_image(root, size, False), _box_image(root, size, True))
+    if "Square.Checkbutton.indicator" not in style.element_names():
+        style.element_create("Square.Checkbutton.indicator", "image", root.box_images[0],
+                             ("selected", root.box_images[1]), padding=0)
+
+    def swap(layout):
+        return [("Square.Checkbutton.indicator" if name == "Checkbutton.indicator" else name,
+                 dict(options, children=swap(options["children"]))
+                 if "children" in options else options)
+                for name, options in layout]
+
+    style.layout("Square.TCheckbutton", swap(style.layout("TCheckbutton")))
+    style.configure("Square.TCheckbutton", padding=(2, 3))
+
+
 def apply_scale(root):
     """Make the text, and the controls sized by it, SCALE times larger."""
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
@@ -204,6 +241,7 @@ def apply_scale(root):
     for widget in ("TRadiobutton", "TCheckbutton"):
         style.configure(widget, indicatorsize=indicator, indicatordiameter=indicator,
                         padding=(2, 3))
+    _add_square_checkbox(root, style, indicator)
     style.configure("TButton", padding=(14, 7))
     # Kept on root: Tk deletes a font when its Python object is collected
     root.bold_font = font.Font(root, font="TkDefaultFont")
