@@ -7,6 +7,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ttne.server import PDU
 from ttne import datetime_config, ntp_config
+from ttne import license as pdu_license
 from ttne.config import Config
 from ttne.sn_pn_generator import *
 from . import models, functions
@@ -191,8 +192,14 @@ async def post_stop_scan() -> models.StopScanRsp:
     return models.StopScanRsp(success=success)
 
 @router.put("/license")
-async def put_license(data: models.License):
-    await functions.write_license(data.type_id, data.expiration_date)
+async def put_license(data: models.LicenseFile) -> models.License:
+    """Install a licence file. 422 with the reason
+    (invalid, signature, serial or expired) when it is refused."""
+    try:
+        return models.License(**(await functions.write_license(data.license)))
+    except pdu_license.LicenseError as exc:
+        raise HTTPException(status_code=422,
+                            detail={"reason": exc.reason, "message": str(exc)})
 
 @router.get("/license")
 async def get_license() -> models.License:

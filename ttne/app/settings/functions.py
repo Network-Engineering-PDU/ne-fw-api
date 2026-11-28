@@ -5,17 +5,11 @@ import shutil
 import asyncio
 import logging
 import fnmatch
-import pickle
-import base64
-import binascii
-import io
 import json
 import shlex
 import threading
 from cryptography.hazmat.backends import default_backend
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import serialization, hashes
-from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives import serialization
 from pydantic import ValidationError
 
 from ttne import utils
@@ -473,82 +467,52 @@ async def bluetooth_pairing_response(accept):
     BT_AGENT_PENDING = None
     return ok
 
-async def write_license(type_id, expiration_date):
-    #TODO write, needs the signed string
-    logger.info("Writing license")
-    with open(LICENSE_FILE, 'w+') as f:
-        f.write(f"{expiration_date},{type_id}")
-    retval, _ = await utils.shell("ttnedaemon restart")
-    if retval != 0:
-        logger.error("Can not restart TycheTools damemon")
+LICENSE_PUBLIC_KEY = "/usr/share/usb_autorun/public.pem"
 
 
-class _PrimitiveLicenseUnpickler(pickle.Unpickler):
-    """Decode the legacy container without permitting object construction."""
+def _verify_license(license_line):
+    with open(LICENSE_PUBLIC_KEY, "rb") as key_file:
+        public_key = serialization.load_pem_public_key(
+                key_file.read(), backend=default_backend())
+    cm_sn, _ = read_snpn()
+    return pdu_license.verify_license(license_line, public_key, cm_sn,
+                                      int(time.time()))
 
-    def find_class(self, module, name):
-        raise pickle.UnpicklingError(
-            f"Global object {module}.{name} is forbidden in a license"
-        )
 
+async def write_license(license_line):
+    """Install a licence file's content after checking it is signed, for
+    this PDU and not expired. Raises LicenseError.
 
-def _decode_license_container(license_line):
-    encoded = base64.b64decode(license_line.encode(), validate=True)
-    return _PrimitiveLicenseUnpickler(io.BytesIO(encoded)).load()
+    No API restart: the licence is read on every request, so it applies at
+    once (a restart would leave the touchscreen without the API for about
+    a minute)."""
+    info = _verify_license(license_line)
+    logger.info("Installing license %s, expires %s", info["type_id"],
+                time.strftime("%Y-%m-%d", time.gmtime(info["expires"])))
+    os.makedirs(os.path.dirname(LICENSE_FILE), exist_ok=True)
+    tmp_path = LICENSE_FILE + ".tmp"
+    with open(tmp_path, "w") as f:
+        f.write(license_line.strip() + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, LICENSE_FILE)
+    return info
 
 
 async def read_license_info():
-    #TODO: this should be done at the beginning, thus function should return a global variable
-    #TODO: if the license changes, a reboot must be done
-    logger.info("Reading license")
     default = pdu_license.default_license_info()
     if not os.path.isfile(LICENSE_FILE):
         return default
-
     try:
         with open(LICENSE_FILE, 'r') as license_file:
-            license_line = license_file.readline().strip()
-        license_data = _decode_license_container(license_line)
-        if not isinstance(license_data, dict):
-            raise ValueError("License container is not a mapping")
-        license_text = license_data["license"]
-        license_sign = license_data["signature"]
-        if not isinstance(license_sign, bytes):
-            raise ValueError("License signature is not binary")
-
-        with open("/usr/share/usb_autorun/public.pem", "rb") as key_file:
-            public_key = serialization.load_pem_public_key(
-                    key_file.read(),
-                    backend=default_backend()
-            )
-        public_key.verify(license_sign, license_text.encode(),
-                padding.PKCS1v15(), hashes.SHA256()
-        )
-        parsed = pdu_license.parse_license_text(license_text)
-        sn, epoch_exp, license_type, wifi_licensed = parsed
-    except (OSError, ValueError, TypeError, KeyError, EOFError,
-            binascii.Error, pickle.PickleError):
-        logger.warning("License file is invalid", exc_info=True)
-        return default
-    except InvalidSignature:
-        logger.warning("License signature verification failed", exc_info=True)
-        return default
-
-    epoch_now = int(time.time())
-    logger.info(f"License expiration time: {epoch_exp} (current epoch: {epoch_now})")
-    logger.info(
-        "License type: %s, Wi-Fi: %s, SN: %s",
-        license_type, wifi_licensed, sn,
-    )
-    if epoch_exp < epoch_now:
-        logger.warning("License has expired")
-        return default
-    cm_sn, _ = read_snpn()
-    if cm_sn != sn:
-        logger.warning("License not valid for this CM, invalid serial number")
-        return default
-
-    return pdu_license.license_info(license_type, wifi_licensed)
+            license_line = license_file.readline(pdu_license.MAX_LICENSE_BYTES + 1)
+        return _verify_license(license_line)
+    except OSError:
+        logger.warning("Can not read the license", exc_info=True)
+    except pdu_license.LicenseError as exc:
+        # Read on every outlet page refresh: not an error each time
+        logger.debug("License not valid: %s", exc)
+    return default
 
 
 async def read_license() -> str:

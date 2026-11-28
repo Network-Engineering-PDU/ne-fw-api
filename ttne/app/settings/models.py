@@ -49,9 +49,18 @@ class StopScanRsp(BaseModel):
 
 class License(BaseModel):
     type_id: str = "A1"
+    # 1: A1, 2: A2, 3: B1, 4: B2 (A1 without a valid licence)
+    license_id: int = 1
+    # Expiry date (epoch), 0 without a valid licence
+    expires: int = 0
     wifi_licensed: bool = False
     outlet_switch_licensed: bool = False
     outlet_metering_licensed: bool = False
+
+
+class LicenseFile(BaseModel):
+    # The content of the licence file
+    license: str
 
 
 VALID_MODBUS_BAUD_RATES = (9600, 19200, 38400, 57600, 115200)

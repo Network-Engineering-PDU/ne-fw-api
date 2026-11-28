@@ -1,18 +1,45 @@
-# python3 ne_gen_license.py --sn aaaabbbbcccc --date 13/05/2030 --type "B1" --wifi -o ttfile.bin
-# NOTA: libarchive instalado así: https://stackoverflow.com/questions/29225812/libarchive-public-error-even-after-installing-libarchive-in-python
+#!/usr/bin/env python3
+"""Network Engineering PDU licence generator.
 
-import io
-import tarfile
+    python3 ne_gen_license.py --date 13/05/2030 --type B1 --sn F8DC7A9A930C -o ~/ne_licenses/ttfile.bin
+
+makes two files that install the same licence:
+
+  ttfile.bin                    USB package: copy it to the root of a pendrive
+                                and plug it into the PDU (or Settings >
+                                Update > Update from USB on the touchscreen).
+  license_<SN>_<TYPE>.lic       licence file: upload it on the web UI
+                                (Settings > License) or copy it to a pendrive
+                                and use Settings > Update > Add License on
+                                the touchscreen.
+
+An output name ending in .lic makes the licence file only.
+
+Licence types: A1 input readings and Bluetooth sensors (default), A2 adds
+outlet current readings, B1 adds outlet on/off control, B2 adds both.
+The licence is valid until the start (00:00 UTC) of the expiry date.
+"""
+
 import argparse
-from datetime import datetime
+import base64
 import gzip
+import io
+import os
+import pickle
+import re
+import struct
+import sys
+import tarfile
+import time
+from datetime import datetime, timezone
 
 from cryptography.hazmat.backends import default_backend
-from cryptography.hazmat.primitives import serialization, hashes
-from cryptography.hazmat.primitives.asymmetric import rsa, padding
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
 
-import pickle
-import base64
+LICENSE_TYPES = ("A1", "A2", "B1", "B2")
+API_URL = "http://127.0.0.1:8001/settings/license"
+LICENSE_FILE = "/home/root/.ne/license"
 
 PRIVATE_KEY="""
 -----BEGIN PRIVATE KEY-----
@@ -45,94 +72,134 @@ OS7QUiPai5XzRg6SeWy+kwSdJM5/B5WRBA1e8xBwXId5Q6IrEfNoNqV98dW/JHva
 -----END PRIVATE KEY-----
 """
 
-parser = argparse.ArgumentParser(description='Network Engineering licenses generator.')
-parser.add_argument('--date', '-d', type=lambda d: datetime.strptime(d, '%d/%m/%Y'), default='01/01/2000',
-                    help='License expiration date DD/MM/YYYY')
-parser.add_argument('--type', '-t', default='A1', choices=['A1', 'A2', 'B1', 'B2'],
-                    help='License type [A1, A2, B1, B2]')
-parser.add_argument('--output', '-o', default='ttfile.bin',
-                    help='Output path. Name must be ttfile.bin')
-parser.add_argument('--sn', '-s', required=True,
-                    help='Serial number of the target device')
-parser.add_argument('--wifi', action='store_true',
-                    help='License Wi-Fi for the whole PDU')
 
-args = parser.parse_args()
-
-epoch_time = int((args.date - datetime(1970, 1, 1)).total_seconds())
-
-#with open(args.output, 'w+') as f:
-    #f.write(f"{epoch_time},{args.type}")
-
-#tar --owner=0 --group=0 -C $TMP_FOLDER -czf $TMP_RESULTS/data.tar.gz .
-#openssl dgst -sha256 -sign "$KEYFILE" -out $TMP_RESULTS/sign $TMP_RESULTS/data.tar.gz
-#cpio --quiet -H crc -D $TMP_RESULTS -ov << EOF > ttfile.bin 2>/dev/null
-#sign
-#data.tar.gz
-#EOF
-
-license_text = f"{args.sn},{epoch_time},{args.type},{1 if args.wifi else 0}"
-
-key = serialization.load_pem_private_key(PRIVATE_KEY.encode(), password=None, backend=default_backend())
-
-#public_key = key.public_key()
-
-license_sign = key.sign(
-        license_text.encode(),
-        padding.PKCS1v15(),
-        hashes.SHA256()
-)
-
-license_data = {
-        "license": license_text,
-        "signature": license_sign
-}
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Network Engineering licenses generator.")
+    parser.add_argument("--date", "-d", required=True,
+                        type=lambda d: datetime.strptime(d, "%d/%m/%Y"),
+                        help="License expiration date DD/MM/YYYY")
+    parser.add_argument("--type", "-t", default="A1", type=str.upper,
+                        choices=LICENSE_TYPES, help="License type [A1, A2, B1, B2]")
+    parser.add_argument("--sn", "-s", required=True,
+                        help="Serial number of the target PDU (touchscreen Info screen, or web Settings > PDU information)")
+    parser.add_argument("--output", "-o", default="ttfile.bin",
+                        help="USB package path (name it ttfile.bin on the pendrive), "
+                             "or a .lic path for the license file only")
+    parser.add_argument("--wifi", action="store_true",
+                        help="License Wi-Fi for the whole PDU")
+    parser.add_argument("--key", "-k",
+                        help="Private key PEM file (default: the built-in update key)")
+    args = parser.parse_args(argv)
+    # The PDU's serial number is its MAC address in capitals: accept it
+    # written as a MAC too.
+    args.sn = re.sub(r"[:\-\s]", "", args.sn).upper()
+    if not re.fullmatch(r"[A-Z0-9]{1,32}", args.sn):
+        parser.error("--sn must be letters and digits, for example F8DC7A9A930C")
+    if args.date.replace(tzinfo=timezone.utc).timestamp() <= time.time():
+        parser.error("--date must be in the future")
+    return args
 
 
-license_file = base64.b64encode(pickle.dumps(license_data)).decode('utf-8')
-
-if args.output != "ttfile.bin":
-    with open(args.output, 'w') as f:
-        f.write(license_file)
-
-    print(
-        f"License generated in {args.output}. Type: {args.type}. "
-        f"Wi-Fi: {'enabled' if args.wifi else 'disabled'}. "
-        f"Date: {args.date}. SN: {args.sn}"
-    )
-    exit(0)
-
-script = "#!/bin/bash\n" \
-        "cat << EOF > /home/root/.ne/license\n" \
-        f"{license_file}\n" \
-        "EOF\n" \
-        "echo License installed successfully\n"
-
-scriptFile = io.BytesIO(script.encode())
-
-tar_stream = io.BytesIO()
-with gzip.GzipFile(fileobj=tar_stream, mode='wb') as gz:
-    with tarfile.open(fileobj=gz, mode='w') as tar:
-        tarinfo = tarfile.TarInfo('script.sh')
-        tarinfo.size = len(scriptFile.getvalue())
-        tar.addfile(tarinfo, scriptFile)
+def load_key(path):
+    pem = open(path, "rb").read() if path else PRIVATE_KEY.encode()
+    return serialization.load_pem_private_key(pem, password=None, backend=default_backend())
 
 
-sign = key.sign(
-        tar_stream.getvalue(),
-        padding.PKCS1v15(),
-        hashes.SHA256()
-)
-
-signFile = io.BytesIO(sign)
-
-import libarchive
-
-with libarchive.Archive(args.output, 'w', "cpio") as a:
-    #a.write(libarchive.Entry("data.tar.gz"), tar_stream.getvalue())
-    a.write("data.tar.gz", tar_stream.getvalue())
-    a.write("sign", signFile.getvalue())
-    #a.write(libarchive.Entry("data.tar.gz"), open("ttfile.tar.gz",'rb').read())
+def sign(key, data):
+    return key.sign(data, padding.PKCS1v15(), hashes.SHA256())
 
 
-print(f"License update file generated in {args.output}. Type: {args.type}. Date: {args.date}. SN: {args.sn}")
+def make_license(key, sn, expires, license_type, wifi):
+    """The licence file's content: one line, see ttne/license.py."""
+    license_text = f"{sn},{expires},{license_type},{1 if wifi else 0}"
+    data = {"license": license_text, "signature": sign(key, license_text.encode())}
+    return base64.b64encode(pickle.dumps(data)).decode("ascii")
+
+
+def install_script(license_line):
+    """Run by usb_autorun.sh on the PDU. The API checks the licence is for
+    this PDU and not expired, and saves it."""
+    return f"""#!/bin/bash
+LICENSE='{license_line}'
+CODE=$(curl -s -m 20 -o /tmp/license_rsp -w '%{{http_code}}' -X PUT \\
+    -H 'Content-Type: application/json' -d "{{\\"license\\": \\"$LICENSE\\"}}" \\
+    {API_URL})
+if [ "$CODE" = "200" ]; then
+    echo "License installed: $(cat /tmp/license_rsp)"
+    rm -f /tmp/license_rsp
+    exit 0
+fi
+if [ "$CODE" = "000" ]; then
+    # API not running: it checks the licence when it starts
+    echo "$LICENSE" > {LICENSE_FILE}.tmp && sync && mv {LICENSE_FILE}.tmp {LICENSE_FILE} && sync
+    echo "License saved"
+    exit 0
+fi
+echo "License refused (HTTP $CODE): $(cat /tmp/license_rsp)"
+rm -f /tmp/license_rsp
+exit 1
+"""
+
+
+def _cpio_entry(name, data, mtime):
+    """One entry of a cpio archive in the "crc" format (070702), as
+    build_autorun.sh makes with cpio -H crc."""
+    name_bytes = name.encode() + b"\0"
+    header = "070702" + "".join("%08X" % v for v in (
+        0, 0o100644 if data is not None else 0, 0, 0, 1 if data is not None else 0,
+        mtime, len(data or b""), 0, 0, 0, 0, len(name_bytes),
+        sum(data or b"") & 0xFFFFFFFF))
+    entry = header.encode() + name_bytes
+    entry += b"\0" * (-len(entry) % 4)
+    if data:
+        entry += data + b"\0" * (-len(data) % 4)
+    return entry
+
+
+def make_usb_package(key, script):
+    """The ttfile.bin usb_autorun.sh runs: a cpio of data.tar.gz (holding
+    script.sh) and its signature."""
+    mtime = int(time.time())
+    tar_buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=tar_buffer, mode="wb", mtime=mtime) as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as tar:
+            info = tarfile.TarInfo("script.sh")
+            info.size = len(script)
+            info.mode = 0o755
+            info.mtime = mtime
+            tar.addfile(info, io.BytesIO(script))
+    data = tar_buffer.getvalue()
+    return (_cpio_entry("data.tar.gz", data, mtime)
+            + _cpio_entry("sign", sign(key, data), mtime)
+            + _cpio_entry("TRAILER!!!", None, 0))
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    key = load_key(args.key)
+    expires = int(args.date.replace(tzinfo=timezone.utc).timestamp())
+    license_line = make_license(key, args.sn, expires, args.type, args.wifi)
+
+    output = os.path.expanduser(args.output)
+    directory = os.path.dirname(output) or "."
+    os.makedirs(directory, exist_ok=True)
+    if output.lower().endswith(".lic"):
+        license_path = output
+    else:
+        license_path = os.path.join(directory, f"license_{args.sn}_{args.type}.lic")
+        with open(output, "wb") as f:
+            f.write(make_usb_package(key, install_script(license_line).encode()))
+    with open(license_path, "w") as f:
+        f.write(license_line + "\n")
+
+    print(f"License {args.type} for SN {args.sn}, Wi-Fi "
+          f"{'enabled' if args.wifi else 'disabled'}, valid until "
+          f"{args.date.strftime('%d/%m/%Y')}")
+    if license_path != output:
+        print(f"  USB package:  {output}")
+    print(f"  License file: {license_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
