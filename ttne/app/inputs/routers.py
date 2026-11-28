@@ -4,7 +4,7 @@ from packaging import version
 
 from typing import List, Union
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, HTTPException, Response
 
 from . import models
 from ttne.server import PDU
@@ -50,6 +50,11 @@ async def get_fw_version() -> Union[models.InputFwVersion, None]:
 async def get_switches() -> Union[models.InputSw, None]:
     pmb = PDU.get_pmb()
     sw = pmb.get_switches()
+    # The PMB fills these in only after it answers over UART; if it never
+    # did (unpowered, disconnected or no firmware) they stay None.
+    if any(sw[k] is None for k in ("branch", "sys_type", "curr_type")):
+        raise HTTPException(status_code=503,
+                            detail="PMB unavailable: input switches not read")
     return models.InputSw(
             branch=sw["branch"],
             sys_type=sw["sys_type"],
