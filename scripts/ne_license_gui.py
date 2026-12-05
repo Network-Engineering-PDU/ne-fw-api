@@ -227,7 +227,9 @@ def apply_scale(root):
                  "TkCaptionFont", "TkSmallCaptionFont", "TkIconFont", "TkTooltipFont",
                  "TkFixedFont"):
         try:
-            named = font.nametofont(name, root)
+            # No root argument: Python before 3.10 doesn't take one, and
+            # this is the only Tk window
+            named = font.nametofont(name)
         except tk.TclError:
             continue
         size = named.cget("size")
