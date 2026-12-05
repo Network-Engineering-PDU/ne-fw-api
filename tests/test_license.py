@@ -2,6 +2,7 @@ import base64
 import importlib.util
 import os
 import pickle
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -131,6 +132,8 @@ class VerifyLicenseTest(unittest.TestCase):
 
 
 class GeneratorTest(unittest.TestCase):
+    # Only the PDU unpacks the package: Windows has no cpio to check it with
+    @unittest.skipUnless(shutil.which("cpio"), "no cpio here")
     def test_usb_package_is_a_signed_cpio_with_the_install_script(self):
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         package = gen.make_usb_package(key, gen.install_script("TEST").encode())

@@ -10,6 +10,7 @@ on:
       - scripts/ne_license_gui.py
       - .github/workflows/license-gui.yml
       - tests/test_license_gui.py
+      - tests/test_license.py
 
 jobs:
   build:
