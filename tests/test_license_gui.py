@@ -93,6 +93,16 @@ class LicenseWindowTest(unittest.TestCase):
         self.assertEqual("F8DC7A9A8D44", self.app.sn.get())
         self.assertEqual([], self.files())
 
+    def test_window_fits_a_small_screen(self):
+        # A screen a fifth shorter than the window plus its title bar and
+        # the taskbar, like 1024x768 Windows: the window shrinks to fit
+        self.root.update_idletasks()
+        screen = int(self.root.winfo_reqheight() * 0.8) + 90
+        self.root.winfo_screenheight = lambda: screen
+        gui.fit_to_screen(self.root)
+        self.root.update_idletasks()
+        self.assertLessEqual(self.root.winfo_reqheight(), screen - 90)
+
     def test_dated_license(self):
         self.app.never.set(False)
         self.app._update_date_state()

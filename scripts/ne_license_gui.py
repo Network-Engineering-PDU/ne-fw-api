@@ -17,6 +17,9 @@ import ne_gen_license as gen
 APP_TITLE = "PowerIT Easy License Generator"
 # Text and controls this much larger than the system's default
 SCALE = 1.35
+FONT_NAMES = ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
+              "TkCaptionFont", "TkSmallCaptionFont", "TkIconFont", "TkTooltipFont",
+              "TkFixedFont")
 
 TYPE_DESCRIPTIONS = (
     ("A1", "Input readings and Bluetooth sensors"),
@@ -250,9 +253,7 @@ def _add_square_checkbox(root, style, size):
 
 def apply_scale(root):
     """Make the text, and the controls sized by it, SCALE times larger."""
-    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
-                 "TkCaptionFont", "TkSmallCaptionFont", "TkIconFont", "TkTooltipFont",
-                 "TkFixedFont"):
+    for name in FONT_NAMES:
         try:
             # No root argument: Python before 3.10 doesn't take one, and
             # this is the only Tk window
@@ -284,6 +285,50 @@ def apply_scale(root):
     style.configure("TCombobox", padding=4)
 
 
+def _all_widgets(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _all_widgets(child)
+
+
+def fit_to_screen(root, margin=90):
+    """Smaller text while the window is taller than the screen (a 768-pixel
+    laptop screen, or Windows display scaling at 125-150 %), so Generate
+    and its message stay on screen. margin leaves room for the title bar
+    and the taskbar."""
+    def fits():
+        root.update_idletasks()
+        return root.winfo_reqheight() <= root.winfo_screenheight() - margin
+
+    if fits():
+        return
+    # First the space between the sections, then the text
+    for widget in _all_widgets(root):
+        if isinstance(widget, ttk.LabelFrame):
+            widget.configure(padding=(10, 4))
+            widget.grid_configure(pady=(0, 6))
+        elif isinstance(widget, LicenseApp):
+            widget.configure(padding=(16, 10))
+    for _ in range(12):
+        if fits():
+            return
+        fonts = [root.bold_font]
+        for name in FONT_NAMES:
+            try:
+                fonts.append(font.nametofont(name))
+            except tk.TclError:
+                pass
+        smaller = False
+        for each in fonts:
+            size = each.cget("size")
+            new = max(7, int(abs(size) * 0.9))
+            if new < abs(size):
+                each.configure(size=new if size > 0 else -new)
+                smaller = True
+        if not smaller:
+            return
+
+
 def main():
     if sys.platform.startswith("win"):
         try:  # sharp text on high-DPI Windows screens
@@ -297,6 +342,7 @@ def main():
     root.resizable(False, False)
     root.columnconfigure(0, weight=1)
     LicenseApp(root)
+    fit_to_screen(root)
     root.mainloop()
 
 
