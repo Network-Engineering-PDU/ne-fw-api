@@ -2,6 +2,7 @@ from fastapi import APIRouter, HTTPException, Response
 
 from ttne import utils
 from ttne.network_config import NetworkConfig
+from ttne.app.settings import functions as settings_functions
 from . import models, functions, snmp_settings_store
 
 
@@ -32,6 +33,7 @@ async def get_interfaces(response: Response) -> models.MacNetworkConfig:
     if interfaces is None:
         response.status_code = 404
         return
+    interfaces.wifi_licensed = await settings_functions.wifi_licensed()
     return interfaces
 
 @router.put("/interfaces")
@@ -49,6 +51,14 @@ async def put_interfaces(data: models.BaseNetworkConfig, response: Response):
     except ValueError:
         response.status_code = 400
         return
+
+    # Wi-Fi is sold as its own licence
+    if (
+        data.nw_mode in functions.WIFI_MODES
+        and not await settings_functions.wifi_licensed()
+    ):
+        response.status_code = 403
+        return {"detail": "Wi-Fi is not licensed", "code": "wifi_license"}
 
     # A WiFi profile without a password never connects, and applying it
     # tears the working network down first: refuse it while that's still

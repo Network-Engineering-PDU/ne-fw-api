@@ -1,3 +1,12 @@
+import sys
+from unittest.mock import MagicMock
+
+# The Yocto image supplies ttgateway (imported by the settings functions,
+# which the network routes ask about the Wi-Fi licence).
+sys.modules.setdefault("ttgateway", MagicMock())
+sys.modules.setdefault("ttgateway.commands", MagicMock())
+sys.modules.setdefault("ttgateway.config", MagicMock())
+
 import os
 import stat
 import tempfile
@@ -54,6 +63,8 @@ class WifiPasswordTest(unittest.IsolatedAsyncioTestCase):
     async def test_wifi_without_any_password_is_refused_before_applying(self):
         shell = AsyncMock(return_value=(10, ""))
         with patch.object(network_config.utils, "exec_command", shell), \
+                patch.object(routers.settings_functions, "wifi_licensed",
+                             AsyncMock(return_value=True)), \
                 patch.object(functions, "save_network_ui_config") as save, \
                 patch.object(routers.utils, "schedule_in") as schedule:
             response = Response()

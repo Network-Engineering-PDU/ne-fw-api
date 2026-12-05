@@ -88,6 +88,8 @@ class MacNetworkConfig(BaseNetworkConfig):
     wifi_mac: str
     # A password is kept for the SSID: saving WiFi without one keeps it.
     wifi_password_saved: bool = False
+    # The licence includes Wi-Fi: without it no mode may use Wi-Fi.
+    wifi_licensed: bool = False
 
 
 class Services(BaseModel):

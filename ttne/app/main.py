@@ -47,6 +47,7 @@ async def init_persistent_settings():
     await settings_functions.init_persistent_settings()
     if config.PLATFORM != "desktop":
         utils.periodic_task(NetworkConfig().repair_ethernet_activation, 5)
+        utils.periodic_task(settings_functions.enforce_wifi_license, 60)
     utils.periodic_task(alarms_collector.refresh, ALARM_REFRESH_S)
 
 

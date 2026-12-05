@@ -642,3 +642,72 @@ async def read_services():
         logger.info(f"Services readed. SSH: {ssh}, SNMP: {snmp}, Modbus: {modbus}")
         return ssh, snmp, modbus
     return None, None, None
+
+
+# ---- Wi-Fi licence ------------------------------------------------------
+# Wi-Fi is sold as its own licence: without it the radio is off and no
+# network mode may use Wi-Fi (ttne.app.settings.functions.enforce_wifi_license).
+
+WIFI_MODES = (NetworkConfig.NW_WIFI_ONLY, NetworkConfig.NW_LAN_WIFI)
+
+
+async def set_wifi_radio(enabled):
+    """Switch the Wi-Fi radio on or off with NetworkManager, only when it is
+    not already so."""
+    wanted = "enabled" if enabled else "disabled"
+    return_code, output = await utils.exec_command("nmcli", "radio", "wifi")
+    if return_code == 0 and output.strip() == wanted:
+        return
+    logger.info("Wi-Fi radio %s", "on" if enabled else "off: no Wi-Fi licence")
+    return_code, output = await utils.exec_command(
+        "nmcli", "radio", "wifi", "on" if enabled else "off")
+    if return_code != 0:
+        logger.warning("Can not switch the Wi-Fi radio: %s", output.strip())
+
+
+def _lan_config_without_wifi(ui_config):
+    """The Single LAN configuration a mode with Wi-Fi becomes without a
+    Wi-Fi licence: LAN + Wi-Fi keeps its LAN settings, Wi-Fi only (whose
+    addresses are the Wi-Fi's) gets DHCP, so the PDU stays reachable by
+    cable."""
+    mode = _saved_int(ui_config, "nw_mode", -1)
+    common = dict(
+        eth_interface=ui_config.get("eth_interface") or None,
+        nw_mode=NetworkConfig.NW_SINGLE_LAN,
+        lan1_ip=ui_config.get("lan1_ip") or None,
+        lan1_gateway=ui_config.get("lan1_gateway"),
+        lan2_ip=ui_config.get("lan2_ip") or None,
+        lan2_gateway=ui_config.get("lan2_gateway"),
+    )
+    if mode == NetworkConfig.NW_LAN_WIFI and not ui_config.get("dhcp", True):
+        config = models.BaseNetworkConfig(
+            type=NetworkType.ETH_STATIC, dhcp=False,
+            params=models.NetworkConfigParams(
+                ip=ui_config.get("ip") or None,
+                subnet_mask=ui_config.get("subnet_mask") or None,
+                gateway_ip=ui_config.get("gateway_ip") or "",
+                dns=ui_config.get("dns") or "",
+                ssid=ui_config.get("ssid") or ""),
+            **common)
+        try:
+            validate_network_config(config)
+            return config
+        except ValueError:
+            logger.warning("Saved LAN settings not valid: Single LAN with DHCP")
+    return models.BaseNetworkConfig(
+        type=NetworkType.ETH_DHCP, dhcp=True,
+        params=models.NetworkConfigParams(ssid=ui_config.get("ssid") or ""),
+        **common)
+
+
+async def leave_wifi_modes():
+    """Without a Wi-Fi licence, change a saved mode that uses Wi-Fi to
+    Single LAN. Returns True when it changed the network."""
+    ui_config = _load_network_ui_config()
+    if _saved_int(ui_config, "nw_mode", -1) not in WIFI_MODES:
+        return False
+    config = _lan_config_without_wifi(ui_config)
+    logger.warning("No Wi-Fi licence: network mode %s becomes Single LAN (%s)",
+                   ui_config.get("nw_mode"), "DHCP" if config.dhcp else config.params.ip)
+    await set_network_config(config)
+    return True

@@ -497,6 +497,9 @@ async def write_license(license_line):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp_path, LICENSE_FILE)
+    if Config.PLATFORM != "desktop":
+        # Wi-Fi on (or off) at once, not at the next minute's check
+        utils.schedule_in(0, enforce_wifi_license())
     return info
 
 
@@ -514,6 +517,21 @@ async def read_license_info():
         # Read on every outlet page refresh: not an error each time
         logger.debug("License not valid: %s", exc)
     return default
+
+
+async def wifi_licensed() -> bool:
+    return (await read_license_info())["wifi_licensed"]
+
+
+async def enforce_wifi_license():
+    """Wi-Fi works only with a licence that includes it: the radio follows
+    the licence, and without it a network mode using Wi-Fi becomes Single
+    LAN. Run at start, every minute (a dated licence can expire) and after
+    a licence is installed."""
+    licensed = await wifi_licensed()
+    await nw_functions.set_wifi_radio(licensed)
+    if not licensed:
+        await nw_functions.leave_wifi_modes()
 
 
 async def read_license() -> str:
