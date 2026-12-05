@@ -191,7 +191,7 @@ class GeneratorValidityTest(unittest.TestCase):
                 f.write(pem)
             lic, package = gen.generate("F8DC7A9A930C", "B1", True, None,
                                         os.path.join(directory, "out", "ttfile.bin"), key_path)
-            self.assertEqual(os.path.join(directory, "out", "license_F8DC7A9A930C_B1.lic"), lic)
+            self.assertEqual(os.path.join(directory, "out", "B1-WIFI_F8DC7A9A930C.lic"), lic)
             self.assertTrue(os.path.isfile(package))
             info = pdu_license.verify_license(open(lic).read(), key.public_key(),
                                               "F8DC7A9A930C", NOW)
@@ -201,3 +201,17 @@ class GeneratorValidityTest(unittest.TestCase):
             self.assertEqual((only, None),
                              gen.generate("F8DC7A9A930C", "A2", False,
                                           gen.parse_date("13/05/2030"), only, key_path))
+            # The window's choice: the .lic, and the USB package elsewhere
+            lic = os.path.join(directory, "A2_F8DC7A9A930C.lic")
+            usb = os.path.join(directory, "usb", "ttfile.bin")
+            self.assertEqual((lic, usb),
+                             gen.generate("F8DC7A9A930C", "A2", False, None, lic,
+                                          key_path, usb_package=usb))
+            self.assertTrue(os.path.isfile(usb))
+
+    def test_license_file_name_puts_the_type_first(self):
+        sn = "F8DC7A9A930C"
+        self.assertEqual("A2_F8DC7A9A930C.lic", gen.license_file_name(sn, "A2", False))
+        self.assertEqual("B2-WIFI_F8DC7A9A930C.lic", gen.license_file_name(sn, "B2", True))
+        self.assertEqual("WIFI_F8DC7A9A930C.lic", gen.license_file_name(sn, "A1", True))
+        self.assertEqual("A1_F8DC7A9A930C.lic", gen.license_file_name(sn, "A1", False))

@@ -11,12 +11,14 @@ makes two files that install the same licence:
   ttfile.bin                    USB package: copy it to the root of a pendrive
                                 and plug it into the PDU (or Settings >
                                 Update > Update from USB on the touchscreen).
-  license_<SN>_<TYPE>.lic       licence file: upload it on the web UI
+  <TYPE>_<SN>.lic               licence file: upload it on the web UI
                                 (Settings > License) or copy it to a pendrive
                                 and use Settings > Update > Add License on
                                 the touchscreen.
 
-An output name ending in .lic makes the licence file only.
+An output name ending in .lic makes the licence file only. <TYPE> is A1,
+A2, B1 or B2, with -WIFI when Wi-Fi is licensed (WIFI alone for A1 with
+Wi-Fi), e.g. B2-WIFI_F8DC7A9A930C.lic.
 
 Licence types: A1 input readings and Bluetooth sensors (default), A2 adds
 outlet current readings, B1 adds outlet on/off control, B2 adds both.
@@ -213,10 +215,21 @@ def describe(sn, license_type, wifi, date):
             f"{'enabled' if wifi else 'disabled'}, {validity}")
 
 
-def generate(sn, license_type, wifi, date, output, key_path=None):
+def license_file_name(sn, license_type, wifi):
+    """The licence file's name, type first: A2_<SN>.lic, B2-WIFI_<SN>.lic,
+    and WIFI_<SN>.lic for Wi-Fi on a PDU without a licence (A1)."""
+    if wifi:
+        name = "WIFI" if license_type == "A1" else f"{license_type}-WIFI"
+    else:
+        name = license_type
+    return f"{name}_{sn}.lic"
+
+
+def generate(sn, license_type, wifi, date, output, key_path=None, usb_package=None):
     """Write the licence for one PDU. date is a UTC datetime, or None for a
     licence that never expires. output is the USB package path, or a .lic
-    path for the licence file only. Returns (licence file, USB package or
+    path for the licence file only; usb_package also writes the USB package
+    there when output is a .lic. Returns (licence file, USB package or
     None)."""
     key = load_key(key_path)
     expires = NEVER_EXPIRES if date is None else int(date.timestamp())
@@ -228,9 +241,13 @@ def generate(sn, license_type, wifi, date, output, key_path=None):
     package_path = None
     if output.lower().endswith(".lic"):
         license_path = output
+        if usb_package:
+            package_path = os.path.expanduser(usb_package)
     else:
-        license_path = os.path.join(directory, f"license_{sn}_{license_type}.lic")
+        license_path = os.path.join(directory, license_file_name(sn, license_type, wifi))
         package_path = output
+    if package_path:
+        os.makedirs(os.path.dirname(package_path) or ".", exist_ok=True)
         with open(package_path, "wb") as f:
             f.write(make_usb_package(key, install_script(license_line).encode()))
     with open(license_path, "w") as f:

@@ -60,6 +60,7 @@ class LicenseApp(ttk.Frame):
         self.month = tk.StringVar(value=MONTHS[in_a_year.month - 1])
         self.year = tk.StringVar(value=str(in_a_year.year))
         self.folder = tk.StringVar(value=default_output_folder())
+        self.usb_package = tk.BooleanVar(value=False)
         self.status = tk.StringVar()
 
         self.grid(sticky="nsew")
@@ -75,12 +76,15 @@ class LicenseApp(ttk.Frame):
     def _build(self):
         pdu = self._section(0, "1. PDU")
         ttk.Label(pdu, text="Serial number").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        sn_entry = ttk.Entry(pdu, textvariable=self.sn, width=30)
-        sn_entry.grid(row=0, column=1, sticky="ew")
-        sn_entry.focus_set()
+        self.sn_entry = ttk.Entry(pdu, textvariable=self.sn, width=30)
+        self.sn_entry.grid(row=0, column=1, sticky="ew")
+        self.sn_entry.focus_set()
+        # A barcode scanner types the code and then Enter: that only
+        # finishes the serial number, it doesn't generate
+        self.sn_entry.bind("<Return>", self._finish_sn)
         ttk.Label(pdu, foreground="gray",
-                  text="Touchscreen: Info screen, SN line.  "
-                       "Web: Settings > PDU information.").grid(
+                  text="Type it or scan its code.  Touchscreen: Info screen, SN line.  "
+                       "Web: Settings > PDU information.", wraplength=720).grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         lic = self._section(1, "2. License")
@@ -121,6 +125,13 @@ class LicenseApp(ttk.Frame):
                                                          sticky="ew")
         ttk.Button(output, text="Browse...", command=self._browse).grid(row=0, column=2,
                                                                         padx=(6, 0))
+        ttk.Label(output, foreground="gray",
+                  text="Each license is saved here as one .lic file, e.g. "
+                       "A2_F8DC7A9A8D44.lic.").grid(row=1, column=0, columnspan=3,
+                                                    sticky="w", pady=(4, 0))
+        ttk.Checkbutton(output, text="Also make ttfile.bin for USB autorun (in its own folder)",
+                        style="Square.TCheckbutton", variable=self.usb_package).grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
         buttons = ttk.Frame(self)
         buttons.grid(row=4, column=0, sticky="ew", pady=(4, 8))
@@ -143,6 +154,14 @@ class LicenseApp(ttk.Frame):
         self.status.set(text)
         if error:
             self.root.bell()
+
+    def _finish_sn(self, _event):
+        try:
+            self.sn.set(gen.normalize_sn(self.sn.get()))
+            self._show("")
+        except gen.LicenseInputError as exc:
+            self._show(f"{exc}.", error=True)
+        return "break"
 
     def _update_date_state(self):
         for widget in self.date_widgets:
@@ -173,18 +192,24 @@ class LicenseApp(ttk.Frame):
             return
         license_type = self.license_type.get()
         wifi = self.wifi.get()
-        base = self.folder.get().strip() or default_output_folder()
-        # One folder per licence: a pendrive holds only one ttfile.bin
-        folder = os.path.join(os.path.expanduser(base), f"{sn}_{license_type}")
+        folder = os.path.expanduser(self.folder.get().strip() or default_output_folder())
+        name = gen.license_file_name(sn, license_type, wifi)
+        usb_package = None
+        if self.usb_package.get():
+            # Its own folder: a pendrive holds only one ttfile.bin
+            usb_package = os.path.join(folder, name[:-len(".lic")], "ttfile.bin")
         try:
-            license_path, package_path = gen.generate(
-                sn, license_type, wifi, date, os.path.join(folder, "ttfile.bin"))
+            gen.generate(sn, license_type, wifi, date, os.path.join(folder, name),
+                         usb_package=usb_package)
         except Exception as exc:  # shown to the user, nothing else to do
             self._show(f"Could not write the license: {exc}", error=True)
             return
         self.last_folder = folder
         self.open_button.state(["!disabled"])
         self._show("License generated successfully", success=True)
+        # Ready for the next PDU
+        self.sn.set("")
+        self.sn_entry.focus_set()
 
 
 def _box_image(root, size, filled):
