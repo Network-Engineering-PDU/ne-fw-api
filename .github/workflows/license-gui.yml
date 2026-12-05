@@ -9,6 +9,7 @@ on:
       - scripts/ne_gen_license.py
       - scripts/ne_license_gui.py
       - .github/workflows/license-gui.yml
+      - tests/test_license_gui.py
 
 jobs:
   build:
@@ -41,3 +42,64 @@ jobs:
         with:
           name: PowerIT-License-Generator-${{ runner.os }}
           path: dist/${{ matrix.program }}
+
+  # The Windows program as the customer uses it, on a real Windows desktop:
+  # it opens, a typed serial number and Enter make a license file that the
+  # PDU accepts. Screenshots in the run's "Windows-screenshots" artifact.
+  try-windows:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Test the licence code and the window
+        run: |
+          pip install "cryptography>=3.4" requests
+          python -m unittest -v tests.test_license tests.test_license_gui
+      - uses: actions/download-artifact@v5
+        with:
+          name: PowerIT-License-Generator-Windows
+          path: exe
+      - name: Run the program
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          New-Item -ItemType Directory -Force shots | Out-Null
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("shots\$name.png")
+            $g.Dispose(); $bmp.Dispose()
+          }
+          $out = Join-Path ([Environment]::GetFolderPath("MyDocuments")) "PDU licenses"
+          $p = Start-Process exe\PowerIT-License-Generator.exe -PassThru
+          Start-Sleep 20  # a one-file program unpacks itself first
+          if ($p.HasExited) { throw "The program closed by itself (exit code $($p.ExitCode))" }
+          $shell = New-Object -ComObject WScript.Shell
+          $null = $shell.AppActivate("PowerIT Easy License Generator")
+          Start-Sleep 2
+          Shot "1-opened"
+          # Type the serial number, leave the field (Enter in it only tidies
+          # the number) and press Enter: B2, never expires, the defaults
+          [System.Windows.Forms.SendKeys]::SendWait("f8:dc:7a:9a:8d:44")
+          [System.Windows.Forms.SendKeys]::SendWait("{TAB}")
+          Start-Sleep 1
+          [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
+          Start-Sleep 3
+          Shot "2-generated"
+          Stop-Process -Name PowerIT-License-Generator -Force
+          Get-ChildItem -Recurse $out | ForEach-Object { $_.FullName }
+          $lic = Join-Path $out "B2_F8DC7A9A8D44.lic"
+          if (!(Test-Path $lic)) { throw "The program did not make $lic" }
+          if (Get-ChildItem -Recurse $out -Filter ttfile.bin) { throw "ttfile.bin made without asking" }
+          python -c "import sys, time; sys.path.insert(0, 'scripts'); import ne_gen_license as g; from ttne import license as l; print('PDU accepts it:', l.verify_license(open(sys.argv[1]).read(), g.load_key(None).public_key(), 'F8DC7A9A8D44', int(time.time())))" $lic
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: Windows-screenshots
+          path: shots
