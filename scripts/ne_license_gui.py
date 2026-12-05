@@ -24,6 +24,8 @@ TYPE_DESCRIPTIONS = (
     ("B1", "A1 + outlet ON/OFF control"),
     ("B2", "A1 + outlet current readings and ON/OFF control"),
 )
+# A1 is what every PDU has without a licence
+TYPE_NAMES = {"A1": "A1 (no license)"}
 MONTHS = ("01 Jan", "02 Feb", "03 Mar", "04 Apr", "05 May", "06 Jun",
           "07 Jul", "08 Aug", "09 Sep", "10 Oct", "11 Nov", "12 Dec")
 
@@ -83,7 +85,7 @@ class LicenseApp(ttk.Frame):
 
         lic = self._section(1, "2. License")
         for row, (code, text) in enumerate(TYPE_DESCRIPTIONS):
-            ttk.Radiobutton(lic, text=f"{code}   {text}", value=code,
+            ttk.Radiobutton(lic, text=f"{TYPE_NAMES.get(code, code)}   {text}", value=code,
                             variable=self.license_type).grid(row=row, column=0,
                                                              columnspan=2, sticky="w",
                                                              pady=2)
