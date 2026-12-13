@@ -8,7 +8,8 @@ class Pdu:
         self.pmb = None
 
     async def scan_om(self, i2c):
-        addrs = await i2c.scan(0x10, 0x30)
+        # 0x10 + DIP ID; the line tables in om_line.py cover IDs 0-47.
+        addrs = await i2c.scan(0x10, 0x3F)
         for addr in addrs:
             self.om_devices[self.om_n] = Om(self, i2c, addr, self.om_n)
             self.om_n += 1

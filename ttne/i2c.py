@@ -7,6 +7,10 @@ logger = logging.getLogger(__name__)
 
 I2C_WHO = 0x31
 I2C_RETRIES = 5
+# Block reads (metrics, version) are polled often, so retry quickly instead
+# of the 0.5 s back-off used for single-byte commands.
+I2C_READ_RETRIES = 3
+I2C_READ_RETRY_DELAY = 0.05
 
 class I2COpcodes:
     I2C_OP_FW_VER_MAJOR = 0x06
@@ -55,17 +59,23 @@ class I2C:
         return devices
 
     async def read(self, addr, reg, length):
-        async with self.lock:
-            try:
-                wr = i2c_msg.write(addr, [reg])
-                rd = i2c_msg.read(addr, length)
-                self.i2c.i2c_rdwr(wr, rd)
-            except (OSError, BlockingIOError):
-                logger.error("I2C read error. Check HW")
-        buf = []
-        for i in range(length):
-            buf.append(rd.buf[i][0])
-        return buf
+        """Read `length` bytes starting at register `reg`.
+
+        Returns a list of ints, or None when every attempt failed. It used to
+        return zeros on error, which the CM then reported as a real 0 A.
+        """
+        for attempt in range(I2C_READ_RETRIES):
+            async with self.lock:
+                try:
+                    wr = i2c_msg.write(addr, [reg])
+                    rd = i2c_msg.read(addr, length)
+                    self.i2c.i2c_rdwr(wr, rd)
+                    return list(bytes(rd))
+                except (OSError, BlockingIOError):
+                    pass
+            await asyncio.sleep(I2C_READ_RETRY_DELAY)
+        logger.error(f"I2C read error at 0x{addr:02x} reg 0x{reg:02x}. Check HW")
+        return None
 
     async def read_byte(self, addr, reg):
         for i in range(I2C_RETRIES):
@@ -80,18 +90,30 @@ class I2C:
         return None
 
     async def write(self, addr, reg, data):
-        self.write_data(addr, [reg] + data)
+        """Write `data` to consecutive registers starting at `reg`.
+
+        The OM firmware accepts only one data byte per write transaction (a
+        second byte is NACKed while the first is still pending), so send each
+        byte in its own transaction. Returns True only if every byte was
+        acknowledged.
+        """
+        ok = True
+        for offset, byte in enumerate(data):
+            if not await self.write_byte(addr, reg + offset, byte):
+                ok = False
+        return ok
 
     async def write_byte(self, addr, reg, byte):
         for i in range(I2C_RETRIES):
             async with self.lock:
                 try:
                     self.i2c.write_byte_data(addr, reg, byte)
-                    return
+                    return True
                 except (OSError, BlockingIOError):
-                    logger.error("I2C write byte error")
+                    logger.warning("I2C write byte error, retrying")
             await asyncio.sleep(0.5)
-        logger.error("I2C write byte error")
+        logger.error(f"I2C write byte error at 0x{addr:02x} reg 0x{reg:02x}")
+        return False
 
     async def write_data(self, addr, data):
         for i in range(I2C_RETRIES):
@@ -99,24 +121,23 @@ class I2C:
                 try:
                     wr = i2c_msg.write(addr, data)
                     self.i2c.i2c_rdwr(wr)
-                    return
+                    return True
                 except (OSError, BlockingIOError):
-                    logger.error("I2C write data error")
+                    logger.warning("I2C write data error, retrying")
             await asyncio.sleep(0.5)
-        logger.error("I2C write data error")
+        logger.error(f"I2C write data error at 0x{addr:02x}")
+        return False
 
-    async def read_data(self, addr, count):
-        for i in range(I2C_RETRIES):
+    async def read_data(self, addr, count, retries=I2C_RETRIES):
+        for i in range(retries):
             async with self.lock:
                 try:
                     rd = i2c_msg.read(addr, count)
                     self.i2c.i2c_rdwr(rd)
-                    buf = []
-                    for i in range(length):
-                        buf.append(rd.buf[i][0])
-                    return buf
+                    return list(bytes(rd))
                 except (OSError, BlockingIOError):
-                    logger.warning("I2C write data error")
-            await asyncio.sleep(0.5)
-        logger.error("I2C write data error")
+                    pass
+            if i + 1 < retries:
+                await asyncio.sleep(0.5)
+        logger.debug(f"I2C read data: no answer from 0x{addr:02x}")
         return None

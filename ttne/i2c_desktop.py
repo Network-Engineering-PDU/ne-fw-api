@@ -56,5 +56,5 @@ class I2C:
     async def write_data(self, addr, data):
         pass
 
-    async def read_data(self, addr, count):
+    async def read_data(self, addr, count, retries=I2C_RETRIES):
         return [1]
