@@ -173,6 +173,10 @@ class OmTest(unittest.IsolatedAsyncioTestCase):
                            os.path.join(self.tmp.name, "om_fw.json"))
         rec.start()
         self.addCleanup(rec.stop)
+        self.disabled = os.path.join(self.tmp.name, "om_update_disabled")
+        dis = patch.object(om_mod, "OM_UPDATE_DISABLED", self.disabled)
+        dis.start()
+        self.addCleanup(dis.stop)
         self.addCleanup(self.tmp.cleanup)
 
     def _om(self, bus, addr=0x10, idx=0, sys_type=0b10):
@@ -231,6 +235,15 @@ class OmTest(unittest.IsolatedAsyncioTestCase):
             await om.update_fw()
         om.reset.assert_not_called()
         self.assertEqual(bus.bl_cmds, [])
+
+    async def test_disable_file_stops_flashing(self):
+        bus = FakeBus()
+        bus.app_regs[0x10] = {0x06: 1, 0x07: 5, 0x08: 0}
+        om = self._om(bus)
+        om.reset = AsyncMock()
+        open(self.disabled, "w").close()
+        await om.update_fw()
+        om.reset.assert_not_called()
 
     async def test_unreadable_version_skips_update(self):
         om = self._om(FakeBus())

@@ -24,6 +24,9 @@ OM_MAX_READ_FAILS = 3
 # file's SHA-256. The shipped fw-om_1.7.0 hex reports 1.6.0-dev, so without
 # this every OM was reflashed on every boot.
 OM_FW_RECORD = os.path.join(config.TTNE_DIR, "om_fw_flashed.json")
+# While this file exists the CM never flashes an OM ("touch" it to pause
+# OM updates, delete it to allow them again).
+OM_UPDATE_DISABLED = os.path.join(config.TTNE_DIR, "om_update_disabled")
 
 
 def _file_sha256(path):
@@ -111,6 +114,10 @@ class Om:
         return None
 
     async def update_fw(self):
+        if os.path.exists(OM_UPDATE_DISABLED):
+            logger.warning(f"OM[{self.id}] update skipped: "
+                           f"{OM_UPDATE_DISABLED} exists")
+            return
         om_ver = await self.get_fw_version()
         if om_ver is None:
             logger.error(f"OM[{self.id}] version unreadable; not updating")
