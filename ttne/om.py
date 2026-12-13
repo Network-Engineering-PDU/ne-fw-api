@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import math
@@ -12,12 +13,11 @@ from ttne.i2c import I2COpcodes
 from ttne.config import config
 from ttne.version import OM_VERSION
 from ttne.avr_bootloader import AvrBootloader
+from ttne.dfu_utils import hex_load
 from ttne.om_line import id_to_vline_tri, id_to_vline_bi
 
 logger = logging.getLogger(__name__)
 
-# The OM app answers at 0x10 + the ID set on its DIP switch (S5, 1-6).
-OM_BASE_ADDR = 0x10
 # Consecutive failed metric reads before an OM's readings are cleared.
 OM_MAX_READ_FAILS = 3
 # Remembers which version each OM hex file really installs, keyed by the
@@ -35,6 +35,27 @@ def _file_sha256(path):
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+# The OM app embeds a banner such as
+# "app: fw-om v1.6.0-dev.e7fbc39 om_boardv1" in its flash image.
+_HEX_VERSION_RE = re.compile(rb"fw-om v(\d+)\.(\d+)\.(\d+)")
+
+
+def _hex_version(path):
+    """The version the OM hex really installs, or None if not found."""
+    try:
+        with open(path) as f:
+            data = hex_load(f.read())
+    except (OSError, ValueError):
+        return None
+    if not data:
+        return None
+    image = bytes(data.get(a, 0xFF) for a in range(min(data), max(data) + 1))
+    m = _HEX_VERSION_RE.search(image)
+    if m is None:
+        return None
+    return ".".join(g.decode() for g in m.groups())
 
 
 def _load_fw_record():
@@ -85,23 +106,18 @@ class Om:
         self.OM_PHASE_CALIB = 60.0
 
     @property
-    def dip_id(self):
-        """The ID set on this OM's DIP switch, from its I2C address."""
-        return self.addr - OM_BASE_ADDR
-
-    @property
     def vline_id(self):
-        # The voltage line an output sits on follows its DIP ID (its
-        # position in the PDU), not the order the scan found it in, so one
-        # missing OM no longer shifts every later OM onto the wrong phase.
+        # The line follows the scan order, as in every release so far. How
+        # DIP IDs are numbered across the two OM rows is not documented, so
+        # mapping by DIP ID could move outputs to another phase.
         sw = self.pdu.get_pmb().get_switches()
         sys_type = sw["sys_type"]
         if sys_type == 0b00: # Mono
             return 0
         elif sys_type == 0b01: # Bi
-            return id_to_vline_bi.get(self.dip_id, self.dip_id % 2)
+            return id_to_vline_bi.get(self.id, self.id % 2)
         elif sys_type == 0b10 or sys_type == 0b11: # Tri+N and Tri
-            return id_to_vline_tri.get(self.dip_id, self.dip_id % 3)
+            return id_to_vline_tri.get(self.id, self.id % 3)
 
     def _find_update_file(self):
         try:
@@ -129,16 +145,21 @@ class Om:
             return
         hex_sha = _file_sha256(update_file)
         record = _load_fw_record()
-        installs = record.get(hex_sha)
+        # What the hex really installs: its own banner first, else what an
+        # earlier flash of this same file reported. The shipped
+        # fw-om_1.7.0 hex contains 1.6.0, so trusting its name alone made
+        # every OM reflash on every boot.
+        installs = _hex_version(update_file) or record.get(hex_sha)
 
         if not config.OM_UPDATE_FORCE:
             if version.parse(om_ver) >= version.parse(OM_VERSION):
                 return
-            if installs == om_ver:
-                # This OM already runs what the hex contains; flashing it
-                # again would change nothing.
-                logger.info(f"OM[{self.id}] already has {om_ver} from "
-                            f"{os.path.basename(update_file)}; not reflashing")
+            if installs is not None and \
+                    version.parse(om_ver) >= version.parse(installs):
+                # Flashing would change nothing, or downgrade this OM.
+                logger.info(f"OM[{self.id}] has {om_ver}; "
+                            f"{os.path.basename(update_file)} contains "
+                            f"{installs}; not flashing")
                 return
 
         logger.info(f"Updating OM[{self.id}]")
@@ -153,9 +174,8 @@ class Om:
             return
         await self.reset()
         await asyncio.sleep(1)
-        if not await bl.present():
-            logger.error(f"OM[{self.id}] did not enter its bootloader")
-            return
+        # flash() stops before erasing anything if the bootloader does not
+        # acknowledge the start command.
         ret = await bl.flash()
         await asyncio.sleep(2)
         new_om_ver = await self.get_fw_version()
@@ -218,12 +238,13 @@ class Om:
         return phase / 100.0
 
     async def get_sync_counter(self):
-        # The OM latches the sync counter when register 0x13 (current) is
-        # read, so 0x20/0x21 read alone return the previous snapshot. Read
-        # it the way get_metrics does to get a current value.
-        if await self.get_metrics() is None:
+        # Note: the OM latches this counter when register 0x13 (current) is
+        # read, so this returns the value from the last get_metrics().
+        resp = await self.i2c.read(self.addr, I2COpcodes.I2C_OP_SYNC_C_MSB, 2)
+        if resp is None:
             return None
-        return self.data["sync_count"]
+        sync_counter, = struct.unpack('>H', bytearray(resp))
+        return sync_counter
 
     async def get_metrics(self):
         resp = await self.i2c.read(self.addr, I2COpcodes.I2C_OP_CURRENT_MSB, 4)

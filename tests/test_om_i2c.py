@@ -1,5 +1,5 @@
-"""CM-side OM fixes: I2C retries, byte-wise writes, bootloader handshake,
-no reflash loop, phase mapping by DIP ID."""
+"""CM-side OM fixes: I2C retries, byte-wise writes, fail-safe bootloader
+flashing, no reflash loop, update pause switch."""
 import os
 import struct
 import sys
@@ -45,6 +45,7 @@ class FakeBus:
         self.app_regs = {}       # addr -> {reg: value}
         self.bootloaders = 0     # how many OMs answer at 0x0F
         self.bl_status = bl_mod.STATUS_SUCCESS
+        self.bl_status_readable = True
         self.bl_cmds = []
         self.byte_writes = []
 
@@ -53,6 +54,8 @@ class FakeBus:
             if self.bootloaders == 0:
                 raise OSError(121, "NACK")
             if msgs[0].is_read:
+                if not self.bl_status_readable:
+                    raise OSError(110, "timeout")
                 msgs[0].data = [self.bl_status]
             else:
                 self.bl_cmds.append(bytes(msgs[0].data))
@@ -133,12 +136,28 @@ class BootloaderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(blocks[1][1:3], struct.pack("<H", 0x2008))
         self.assertEqual(bus.bl_cmds[-1], bytes([bl_mod.END_CMD]))
 
-    async def test_flash_stops_on_error_status(self):
+    async def test_flash_retries_whole_image_then_gives_up(self):
         bus = FakeBus()
         bus.bootloaders = 1
         bus.bl_status = bl_mod.STATUS_ERROR
         self.assertFalse(await self._bl(bus, {0x2000: 1}).flash())
+        starts = [c for c in bus.bl_cmds if c[0] == bl_mod.START_CMD]
+        self.assertEqual(len(starts), bl_mod.FLASH_ATTEMPTS)
         self.assertNotIn(bytes([bl_mod.END_CMD]), bus.bl_cmds)
+
+    async def test_unreadable_status_continues_like_old_flasher(self):
+        # Never abort with the app erased just because the status byte,
+        # which no earlier flasher used, cannot be read.
+        bus = FakeBus()
+        bus.bootloaders = 1
+        bus.bl_status_readable = False
+        data = {0x2000: 1, 0x2008: 2, 0x2010: 3}
+        bl = self._bl(bus, data)
+        with patch.object(bl_mod, "STATUS_POLL_TIMEOUT", 0):
+            self.assertTrue(await bl.flash())
+        blocks = [c for c in bus.bl_cmds if c[0] == bl_mod.DATA_CMD]
+        self.assertEqual(len(blocks), 3)
+        self.assertEqual(bus.bl_cmds[-1], bytes([bl_mod.END_CMD]))
 
     async def test_flash_fails_without_bootloader(self):
         self.assertFalse(await self._bl(FakeBus(), {0x2000: 1}).flash())
@@ -184,14 +203,15 @@ class OmTest(unittest.IsolatedAsyncioTestCase):
         om.FW_DIR = self.fw_dir
         return om
 
-    def test_phase_follows_dip_id_not_scan_order(self):
-        # Scan index 1, but DIP ID 2 (address 0x12): tri-phase line L3.
-        om = self._om(FakeBus(), addr=0x12, idx=1)
-        self.assertEqual(om.vline_id, 2)
+    def test_phase_follows_scan_order_as_before(self):
+        # Scan index 1 at address 0x12: tri-phase line L2, as in 0.7.1.
+        self.assertEqual(self._om(FakeBus(), addr=0x12, idx=1).vline_id, 1)
         self.assertEqual(self._om(FakeBus(), addr=0x12, idx=1,
-                                  sys_type=0b01).vline_id, 0)
-        self.assertEqual(self._om(FakeBus(), addr=0x12,
+                                  sys_type=0b01).vline_id, 1)
+        self.assertEqual(self._om(FakeBus(), addr=0x12, idx=1,
                                   sys_type=0b00).vline_id, 0)
+        # Beyond the 48-entry tables it no longer raises KeyError.
+        self.assertEqual(self._om(FakeBus(), idx=49).vline_id, 1)
 
     async def test_metrics_keep_last_value_then_clear(self):
         bus = FakeBus()
@@ -244,6 +264,28 @@ class OmTest(unittest.IsolatedAsyncioTestCase):
         open(self.disabled, "w").close()
         await om.update_fw()
         om.reset.assert_not_called()
+
+    def test_reads_version_from_shipped_hex(self):
+        shipped = os.path.join(os.path.dirname(__file__), "..", "..",
+                               "fw-om-avr", "fw-om_1.7.0_om_boardv1.hex")
+        if not os.path.exists(shipped):
+            self.skipTest("fw-om-avr checkout not next to ne-fw-api")
+        self.assertEqual(om_mod._hex_version(shipped), "1.6.0")
+
+    async def test_never_downgrades_to_hex_version(self):
+        banner = b"app: fw-om v1.6.0-dev.abc om_boardv1"
+        rec = bytes([len(banner), 0x20, 0x00, 0x00]) + banner
+        line = ":" + rec.hex().upper() + "%02X" % ((-sum(rec)) & 0xFF)
+        with open(os.path.join(self.fw_dir, "fw-om_1.7.0.hex"), "w") as f:
+            f.write(line + "\n:00000001FF\n")
+        for ver, flashes in (((1, 6, 0), False), ((1, 6, 5), False),
+                             ((1, 5, 0), True)):
+            bus = FakeBus()
+            bus.app_regs[0x10] = dict(zip((6, 7, 8), ver))
+            om = self._om(bus)
+            om.reset = AsyncMock()
+            await om.update_fw()
+            self.assertEqual(om.reset.called, flashes, ver)
 
     async def test_unreadable_version_skips_update(self):
         om = self._om(FakeBus())

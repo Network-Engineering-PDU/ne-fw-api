@@ -94,6 +94,9 @@ async def get_fw_version(line_id: int,
         response.status_code = 404
         return
     fw_ver_raw = await om_devices[line_id].get_fw_version()
+    if fw_ver_raw is None:
+        # OM not answering: report 0.0.0, as before reads could fail.
+        fw_ver_raw = "0.0.0"
     fw_ver = version.parse(fw_ver_raw)
     logger.debug(f"OM[{line_id}] FW version: {str(fw_ver)}")
     return models.OutputFwVersion(major=fw_ver.major, minor=fw_ver.minor,

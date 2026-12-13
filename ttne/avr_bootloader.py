@@ -25,9 +25,13 @@ STATUS_WORKING = 0xFF
 # it does not answer. Give the erase time before asking for its status.
 ERASE_WAIT = 1.0
 STATUS_POLL_DELAY = 0.02
-STATUS_POLL_TRIES = 50
+# Never poll longer than this: the bootloader's 4 s watchdog only restarts
+# on a command, and if it expires mid-update the OM boots a half-written app.
+STATUS_POLL_TIMEOUT = 1.0
 # The bootloader leaves on its own 4 s after the last command (WDT).
 BOOTLOADER_WINDOW = 4.0
+# Whole-image attempts while the OM is still in its bootloader.
+FLASH_ATTEMPTS = 3
 
 logger = logging.getLogger(__name__)
 
@@ -54,24 +58,47 @@ class AvrBootloader:
         return False
 
     async def wait_status(self):
-        """Poll the status of the last command until it is done."""
-        for _ in range(STATUS_POLL_TRIES):
+        """Poll the status of the last command until it is done.
+
+        Returns the status byte, or None if it could not be read in time.
+        """
+        loop = asyncio.get_running_loop()
+        end = loop.time() + STATUS_POLL_TIMEOUT
+        while True:
             data = await self.i2c.read_data(I2C_ADDR, 1, retries=1)
             if data is not None and data[0] != STATUS_WORKING:
                 return data[0]
+            if loop.time() >= end:
+                return None
             await asyncio.sleep(STATUS_POLL_DELAY)
-        return None
+
+    async def _check(self, what):
+        """Check the result of the last command.
+
+        Returns False only when the bootloader positively reports a failure.
+        The status read was never used by earlier flashers, so if it cannot
+        be read we stop asking and carry on as they did, rather than abort
+        with the app already erased.
+        """
+        if self.blind:
+            return True
+        status = await self.wait_status()
+        if status == STATUS_SUCCESS:
+            return True
+        if status is None:
+            logger.warning(f"OM bootloader status unreadable after {what}; "
+                           f"continuing without status checks")
+            self.blind = True
+            return True
+        logger.error(f"OM bootloader reported status {status} after {what}")
+        return False
 
     async def send_data(self, addr, data):
         data_tx = struct.pack("<BH8s", DATA_CMD, addr, bytearray(data))
         if not await self.i2c.write_data(I2C_ADDR, list(data_tx)):
+            logger.error(f"OM bootloader did not accept block 0x{addr:04x}")
             return False
-        status = await self.wait_status()
-        if status != STATUS_SUCCESS:
-            logger.error(f"OM bootloader rejected block 0x{addr:04x} "
-                         f"(status {status})")
-            return False
-        return True
+        return await self._check(f"block 0x{addr:04x}")
 
     async def load_hex(self, hex_file):
         with open(hex_file) as f:
@@ -88,25 +115,13 @@ class AvrBootloader:
 
         logger.debug(f"Update size: {self.size}")
 
-    async def flash(self):
-        """Flash the loaded hex. The OM must already be in its bootloader.
-
-        Returns True only if the bootloader acknowledged the erase and every
-        data block. The bootloader cannot read flash back, so the caller must
-        still check the version the OM reports after it restarts.
-        """
-        if self.hex_data is None:
-            logger.error("No hex data to flash")
-            return False
-
+    async def _flash_once(self):
         data_tx = struct.pack("<BH", START_CMD, self.size)
         if not await self.i2c.write_data(I2C_ADDR, list(data_tx)):
             logger.error("Bootloader not present in this OM")
             return False
         await asyncio.sleep(ERASE_WAIT)
-        status = await self.wait_status()
-        if status != STATUS_SUCCESS:
-            logger.error(f"OM flash erase failed (status {status})")
+        if not await self._check("erase"):
             return False
 
         logger.debug("Start sending data")
@@ -128,9 +143,26 @@ class AvrBootloader:
             if send:
                 if not await self.send_data(a, send_list):
                     return False
-
-        # END makes the bootloader start the app; it sends no status.
-        data_tx = struct.pack("<B", END_CMD)
-        await self.i2c.write_data(I2C_ADDR, list(data_tx))
-
         return True
+
+    async def flash(self):
+        """Flash the loaded hex. The OM must already be in its bootloader.
+
+        On a failure the whole image is sent again straight away, while the
+        OM is still in its bootloader. Returns True when an attempt went
+        through; the caller must still check the version the OM reports after
+        it restarts, because the bootloader cannot read flash back.
+        """
+        if self.hex_data is None:
+            logger.error("No hex data to flash")
+            return False
+
+        self.blind = False
+        for attempt in range(1, FLASH_ATTEMPTS + 1):
+            if await self._flash_once():
+                # END makes the bootloader start the app; it sends no status.
+                data_tx = struct.pack("<B", END_CMD)
+                await self.i2c.write_data(I2C_ADDR, list(data_tx))
+                return True
+            logger.error(f"OM flash attempt {attempt}/{FLASH_ATTEMPTS} failed")
+        return False
